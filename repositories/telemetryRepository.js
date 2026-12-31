@@ -1,7 +1,6 @@
 'use strict';
 
 const db = require('../db/database');
-const { nowIso } = require('../utils/time');
 
 function insert(row) {
   db.prepare(`
@@ -9,8 +8,9 @@ function insert(row) {
       session_id, device_id, ts, state,
       motor1_speed, motor1_direction, motor1_running,
       motor2_speed, motor2_direction, motor2_running,
-      exercise_id, cycle, total_cycles, step, phase
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      exercise_id, cycle, total_cycles, step, phase,
+      rssi, battery_pct, battery_voltage
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     row.sessionId ?? null,
     row.deviceId,
@@ -26,42 +26,11 @@ function insert(row) {
     row.cycle ?? null,
     row.totalCycles ?? null,
     row.step ?? null,
-    row.phase ?? null
+    row.phase ?? null,
+    row.rssi ?? null,
+    row.batteryPct ?? null,
+    row.batteryVoltage ?? null
   );
-}
-
-function insertBatch(rows) {
-  if (!rows.length) return;
-  const stmt = db.prepare(`
-    INSERT INTO telemetry (
-      session_id, device_id, ts, state,
-      motor1_speed, motor1_direction, motor1_running,
-      motor2_speed, motor2_direction, motor2_running,
-      exercise_id, cycle, total_cycles, step, phase
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-  const tx = db.transaction((list) => {
-    for (const row of list) {
-      stmt.run(
-        row.sessionId ?? null,
-        row.deviceId,
-        row.ts,
-        row.state ?? null,
-        row.motor1Speed ?? null,
-        row.motor1Direction ?? null,
-        row.motor1Running == null ? null : (row.motor1Running ? 1 : 0),
-        row.motor2Speed ?? null,
-        row.motor2Direction ?? null,
-        row.motor2Running == null ? null : (row.motor2Running ? 1 : 0),
-        row.exerciseId ?? null,
-        row.cycle ?? null,
-        row.totalCycles ?? null,
-        row.step ?? null,
-        row.phase ?? null
-      );
-    }
-  });
-  tx(rows);
 }
 
 function listBySession(sessionId, { limit = 200, offset = 0 } = {}) {
@@ -100,28 +69,28 @@ function countAll() {
   return db.prepare('SELECT COUNT(*) AS c FROM telemetry').get().c;
 }
 
-function lastPersistedForDevice(deviceId) {
-  return db.prepare('SELECT ts FROM telemetry WHERE device_id = ? ORDER BY id DESC LIMIT 1').get(deviceId) || null;
-}
-
-function timestampsForSession(sessionId) {
-  return db.prepare('SELECT ts FROM telemetry WHERE session_id = ? ORDER BY id ASC').all(sessionId).map((r) => r.ts);
-}
-
-function purgeBefore(thresholdIso) {
-  return db.prepare('DELETE FROM telemetry WHERE ts < ?').run(thresholdIso).changes;
+function listHealthHistory(deviceId, { limit = 120 } = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 120, 1), 500);
+  return db.prepare(`
+    SELECT ts, rssi, battery_pct, battery_voltage
+    FROM (
+      SELECT id, ts, rssi, battery_pct, battery_voltage
+      FROM telemetry
+      WHERE device_id = ? AND (rssi IS NOT NULL OR battery_pct IS NOT NULL OR battery_voltage IS NOT NULL)
+      ORDER BY id DESC
+      LIMIT ?
+    )
+    ORDER BY id ASC
+  `).all(deviceId, safeLimit);
 }
 
 module.exports = {
   insert,
-  insertBatch,
   listBySession,
   listBySessionAsc,
   countBySession,
   listRecentByDevice,
   countByDevice,
   countAll,
-  lastPersistedForDevice,
-  timestampsForSession,
-  purgeBefore
+  listHealthHistory
 };

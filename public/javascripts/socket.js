@@ -24,6 +24,12 @@ const Socket = (() => {
     bus.emit('socket:disconnect');
   });
 
+  socket.on('connect_error', (err) => {
+    if (err && err.message === 'UNAUTHORIZED') {
+      bus.emit('auth:required');
+    }
+  });
+
   socket.on('device:status', (d) => {
     const idx = Store.devices.findIndex((x) => x.id === d.id);
     if (idx >= 0) Store.devices[idx] = d;
@@ -62,6 +68,8 @@ const Socket = (() => {
       if (t.step !== undefined && t.step !== null) Store.live.state.step = t.step;
       if (t.exerciseId) Store.live.state.exerciseId = t.exerciseId;
       if (t.rssi != null) Store.live.state.rssi = t.rssi;
+      if (t.batteryPct != null) Store.live.state.batteryPct = t.batteryPct;
+      if (t.batteryVoltage != null) Store.live.state.batteryVoltage = t.batteryVoltage;
     }
     bus.emit('device:telemetry', t);
   });
@@ -75,7 +83,6 @@ const Socket = (() => {
     bus.emit('device:ack', a);
   });
 
-  socket.on('exercise:started', (p) => bus.emit('exercise:started', p));
   socket.on('exercise:updated', (p) => {
     Store.live.state.cycle = p.cycle;
     Store.live.state.totalCycles = p.totalCycles;
@@ -84,10 +91,6 @@ const Socket = (() => {
     if (p.exerciseId) Store.live.state.exerciseId = p.exerciseId;
     bus.emit('exercise:updated', p);
   });
-  socket.on('exercise:paused', () => bus.emit('exercise:paused'));
-  socket.on('exercise:resumed', () => bus.emit('exercise:resumed'));
-  socket.on('exercise:completed', () => bus.emit('exercise:completed'));
-  socket.on('exercise:stopped', () => bus.emit('exercise:stopped'));
 
   socket.on('session:created', (s) => {
     Store.session = s;
@@ -144,6 +147,11 @@ const Socket = (() => {
     });
   }
 
-  return { socket, emit, sendCommand };
+  function reconnect() {
+    socket.disconnect();
+    socket.connect();
+  }
+
+  return { socket, emit, sendCommand, reconnect };
 })();
 window.Socket = Socket;

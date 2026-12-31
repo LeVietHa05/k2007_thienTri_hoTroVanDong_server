@@ -3,12 +3,10 @@
 const { nowIso } = require('../utils/time');
 
 const SAMPLE_MS = parseInt(process.env.TELEMETRY_SAMPLE_MS, 10) || 500;
-const RING_SIZE = parseInt(process.env.TELEMETRY_RING_SIZE, 10) || 600;
 
 module.exports = function createTelemetryService(ctx) {
   const { logger, telemetryRepository } = ctx;
 
-  const ring = new Map(); // deviceId -> sample[]
   const lastPersist = new Map(); // deviceId -> ms
   const lastSignificant = new Map(); // deviceId -> {cycle, step, phase, state}
 
@@ -18,6 +16,16 @@ module.exports = function createTelemetryService(ctx) {
 
   function numOrNull(v) {
     return Number.isFinite(v) ? v : null;
+  }
+
+  function batteryPctOrNull(v) {
+    if (!Number.isFinite(v)) return null;
+    return Math.round(Math.max(0, Math.min(100, v)) * 10) / 10;
+  }
+
+  function batteryVoltageOrNull(v) {
+    if (!Number.isFinite(v) || v < 0) return null;
+    return Math.round(v * 100) / 100;
   }
 
   function normalize(raw, deviceId) {
@@ -49,18 +57,10 @@ module.exports = function createTelemetryService(ctx) {
       step: numOrNull(raw.step),
       phase: typeof raw.phase === 'string' ? raw.phase.toUpperCase() : null,
       rssi: numOrNull(raw.rssi),
+      batteryPct: batteryPctOrNull(raw.batteryPct ?? raw.battery_pct),
+      batteryVoltage: batteryVoltageOrNull(raw.batteryVoltage ?? raw.battery_voltage),
       sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : null
     };
-  }
-
-  function pushRing(deviceId, sample) {
-    let arr = ring.get(deviceId);
-    if (!arr) {
-      arr = [];
-      ring.set(deviceId, arr);
-    }
-    arr.push(sample);
-    if (arr.length > RING_SIZE) arr.splice(0, arr.length - RING_SIZE);
   }
 
   function sayChanged(prev, s) {
@@ -68,7 +68,7 @@ module.exports = function createTelemetryService(ctx) {
     return prev.cycle !== s.cycle || prev.step !== s.step || prev.phase !== s.phase || prev.state !== s.state;
   }
 
-  function handletTelemetry(deviceId, raw) {
+  function handleTelemetry(deviceId, raw) {
     const s = normalize(raw, deviceId);
     logger.debug(`telemetry in device=${deviceId} m1=${s.motor1Speed}`);
     ctx.deviceService.onTelemetryBeat(deviceId);
@@ -88,7 +88,6 @@ module.exports = function createTelemetryService(ctx) {
       telemetryRepository.insert({ ...s, sessionId });
     }
 
-    pushRing(deviceId, s);
     ctx.deviceService.updateLiveTelemetry(deviceId, s, sessionId);
 
     logger.debug(`telemetry emit device=${deviceId} web=${!!ctx.io}`);
@@ -107,7 +106,9 @@ module.exports = function createTelemetryService(ctx) {
       totalCycles: s.totalCycles,
       step: s.step,
       phase: s.phase,
-      rssi: s.rssi
+      rssi: s.rssi,
+      batteryPct: s.batteryPct,
+      batteryVoltage: s.batteryVoltage
     });
 
     if (changed && s.state) {
@@ -128,15 +129,5 @@ module.exports = function createTelemetryService(ctx) {
     return s;
   }
 
-  function getRecent(deviceId, limit = 200) {
-    const arr = ring.get(deviceId) || [];
-    return arr.slice(-limit);
-  }
-
-  function lastPersistedTs(deviceId) {
-    const row = telemetryRepository.lastPersistedForDevice(deviceId);
-    return row ? row.ts : null;
-  }
-
-  return { handletTelemetry, getRecent, lastPersistedTs };
+  return { handleTelemetry };
 };
